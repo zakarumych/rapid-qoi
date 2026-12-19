@@ -66,7 +66,16 @@ impl Qoi {
             }
         };
 
-        let px_len = self.width as usize * self.height as usize * channels;
+        let px_len = match (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|px| px.checked_mul(channels))
+        {
+            None => {
+                cold();
+                return Err(EncodeError::NotEnoughPixelData);
+            }
+            Some(px_len) => px_len,
+        };
 
         let pixels = match pixels.get(..px_len) {
             None => {
@@ -136,26 +145,10 @@ impl Qoi {
                                 *run += 1;
                             }
                         } else {
-                            match run {
-                                0 => {}
-                                1 => {
-                                    // While not following reference encoder
-                                    // this produces valid QOI and have the exactly same size.
-                                    // Decoding is slightly faster.
-                                    let index_pos = px_prev.hash();
-                                    if unlikely(index_pos == 0x35 && index[0x35] == [0; 4]) {
-                                        rest[0] = QOI_OP_RUN;
-                                    } else {
-                                        rest[0] = QOI_OP_INDEX | index_pos as u8;
-                                    }
-                                    rest = &mut rest[1..];
-                                    *run = 0;
-                                }
-                                _ => {
-                                    rest[0] = QOI_OP_RUN | (*run - 1) as u8;
-                                    rest = &mut rest[1..];
-                                    *run = 0;
-                                }
+                            if *run > 0 {
+                                rest[0] = QOI_OP_RUN | (*run - 1) as u8;
+                                rest = &mut rest[1..];
+                                *run = 0;
                             }
 
                             match rest {
@@ -222,6 +215,15 @@ impl Qoi {
         Ok(output.len() - tail)
     }
 
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn checked_encoded_size_limit(&self) -> Option<usize> {
+        (self.width as usize)
+            .checked_mul(self.height as usize)?
+            .checked_mul(self.colors.has_alpha() as usize + 4)?
+            .checked_add(QOI_HEADER_SIZE + QOI_PADDING)
+    }
+
     /// Returns maximum size of the `Qoi::encode` output size.\
     /// Using smaller slice may cause `Qoi::encode` to return `Err(EncodeError::OutputIsTooSmall)`.
     #[inline]
@@ -239,7 +241,10 @@ impl Qoi {
     #[cfg(feature = "alloc")]
     #[inline]
     pub fn encode_alloc(&self, pixels: &[u8]) -> Result<Vec<u8>, EncodeError> {
-        let limit = self.encoded_size_limit();
+        let limit = match self.checked_encoded_size_limit() {
+            None => return Err(EncodeError::NotEnoughPixelData),
+            Some(limit) => limit,
+        };
         let mut output = vec![0; limit];
         match self.encode(pixels, &mut output) {
             Ok(size) => {
