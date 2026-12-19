@@ -54,6 +54,13 @@ impl Display for DecodeError {
 impl std::error::Error for DecodeError {}
 
 impl Qoi {
+    #[inline]
+    fn checked_decoded_size(&self) -> Option<usize> {
+        (self.width as usize)
+            .checked_mul(self.height as usize)?
+            .checked_mul(self.colors.channels())
+    }
+
     /// Returns bytes size for the decoded image.
     #[inline]
     pub fn decoded_size(&self) -> usize {
@@ -116,7 +123,10 @@ impl Qoi {
             return Ok(());
         }
 
-        let px_len = self.decoded_size();
+        let px_len = match self.checked_decoded_size() {
+            None => return Err(DecodeError::OutputIsTooSmall),
+            Some(px_len) => px_len,
+        };
 
         let output = match output.get_mut(..px_len) {
             None => return Err(DecodeError::OutputIsTooSmall),
@@ -247,6 +257,7 @@ impl Qoi {
                             rest = tail;
                         }
                         [b1 @ 0b11000000..=0b11111101, dtail @ ..] => {
+                            index[px.hash() as usize] = px;
                             *out = px;
                             let run = *b1 as usize & 0x3f;
                             let (head, tail) = pixels.split_at_mut(run.min(pixels.len()));
@@ -305,7 +316,10 @@ impl Qoi {
     pub fn decode_alloc(bytes: &[u8]) -> Result<(Self, Vec<u8>), DecodeError> {
         let qoi = Self::decode_header(bytes)?;
 
-        let size = qoi.decoded_size();
+        let size = match qoi.checked_decoded_size() {
+            None => return Err(DecodeError::OutputIsTooSmall),
+            Some(size) => size,
+        };
         let mut output = vec![0; size];
         let qoi = Self::decode(bytes, &mut output)?;
         Ok((qoi, output))
